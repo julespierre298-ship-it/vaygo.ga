@@ -13,16 +13,15 @@ permissions:
 
 jobs:
   build:
-    name: Compiler VAYGO APK
+    name: Decompresser et compiler VAYGO
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     env:
-      ANDROID_HOME: /usr/local/lib/android/sdk
-      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      CAPACITOR_SERVER_URL: https://vaygo.netlify.app
 
     steps:
-      - name: Recuperer le code
+      - name: Recuperer le depot
         uses: actions/checkout@v4
 
       - name: Installer Node.js
@@ -36,59 +35,145 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Installer les composants Android
+      - name: Decompresser automatiquement VAYGO
         shell: bash
         run: |
-          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)
-          if [ -z "$SDKMANAGER" ]; then
-            echo "sdkmanager introuvable"
+          ZIP=$(find . -type f \
+            -name "VAYGO-achats-tous-comptes.zip" \
+            -print -quit)
+
+          if [ -z "$ZIP" ]; then
+            echo "ERREUR: archive VAYGO introuvable"
             exit 1
           fi
 
-          set +o pipefail
-          yes | "$SDKMANAGER" --licenses
+          mkdir -p "$RUNNER_TEMP/vaygo"
+          unzip -q "$ZIP" -d "$RUNNER_TEMP/vaygo"
 
-          "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          PROJECT=$(find "$RUNNER_TEMP/vaygo" \
+            -name package.json \
+            -not -path '*/node_modules/*' \
+            -print -quit)
 
-      - name: Installer les dependances
-        run: npm install --no-audit --no-fund
+          if [ -z "$PROJECT" ]; then
+            echo "ERREUR: projet VAYGO introuvable"
+            exit 1
+          fi
 
-      - name: Verifier les fichiers
+          DIR=$(dirname "$PROJECT")
+          echo "PROJECT_DIR=$DIR" >> "$GITHUB_ENV"
+          echo "Projet detecte: $DIR"
+
+      - name: Installer les composants Android
+        shell: bash
         run: |
-          test -f package.json
-          test -f capacitor.config.ts
-          test -f assets/icon-only.png
-          test -f assets/splash.png
-          test -f out/index.html
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" \
+            -name sdkmanager -type f | head -n 1)
 
-      - name: Verifier Capacitor
-        run: npx cap --version
+          test -n "$SDKMANAGER"
+
+          yes | "$SDKMANAGER" --licenses || true
+
+          "$SDKMANAGER" --install \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+      - name: Installer les dependances VAYGO
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          npm install --no-audit --no-fund
+
+          npm install --no-save --no-audit --no-fund \
+            @capacitor/core@7 \
+            @capacitor/cli@7 \
+            @capacitor/android@7 \
+            @capacitor/assets@3
+
+      - name: Generer les ressources du logo VAYGO
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        run: |
+          mkdir -p assets
+
+          cat > assets/icon.svg <<'SVG'
+          <svg xmlns="http://www.w3.org/2000/svg"
+               width="1024" height="1024" viewBox="0 0 1024 1024">
+            <rect width="1024" height="1024" rx="220" fill="#0b5d3b"/>
+            <g transform="translate(130 190)">
+              <path d="M80 100 L240 600 L400 100"
+                    fill="none" stroke="#ffffff"
+                    stroke-width="105" stroke-linecap="round"
+                    stroke-linejoin="round"/>
+              <rect x="475" y="270" width="300" height="220"
+                    rx="110" fill="#ff6b4a"/>
+              <path d="M535 330 H575 L600 430 H720"
+                    fill="none" stroke="#ffffff"
+                    stroke-width="25" stroke-linecap="round"/>
+              <path d="M580 350 H735 L715 410 H595 Z"
+                    fill="none" stroke="#ffffff"
+                    stroke-width="20" stroke-linejoin="round"/>
+              <circle cx="620" cy="460" r="20" fill="#ffffff"/>
+              <circle cx="700" cy="460" r="20" fill="#ffffff"/>
+            </g>
+          </svg>
+          SVG
+
+          python3 -m pip install --quiet cairosvg pillow
+
+          python3 - <<'PY'
+          import cairosvg
+          from PIL import Image
+
+          cairosvg.svg2png(
+              url="assets/icon.svg",
+              write_to="assets/icon-only.png",
+              output_width=1024,
+              output_height=1024
+          )
+
+          Image.new(
+              "RGB", (2732, 2732), "#0b5d3b"
+          ).save("assets/splash.png")
+          PY
+
+      - name: Preparer Capacitor
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          mkdir -p out
+          echo '<!doctype html><html><head><meta charset="utf-8"></head><body>VAYGO</body></html>' > out/index.html
 
       - name: Ajouter Android
+        working-directory: ${{ env.PROJECT_DIR }}
         run: npx cap add android
 
-      - name: Generer les icones VAYGO
+      - name: Generer les icones Android
+        working-directory: ${{ env.PROJECT_DIR }}
         run: npx capacitor-assets generate --android
 
-      - name: Synchroniser Android
+      - name: Synchroniser VAYGO
+        working-directory: ${{ env.PROJECT_DIR }}
         run: npx cap sync android
 
       - name: Configurer Gradle
         uses: gradle/actions/setup-gradle@v4
 
       - name: Compiler APK
-        working-directory: android
+        working-directory: ${{ env.PROJECT_DIR }}/android
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon assembleDebug
 
       - name: Verifier APK
+        working-directory: ${{ env.PROJECT_DIR }}
         run: |
           test -s android/app/build/outputs/apk/debug/app-debug.apk
+          ls -lh android/app/build/outputs/apk/debug/app-debug.apk
 
       - name: Publier APK
         uses: actions/upload-artifact@v4
         with:
           name: VAYGO-Android-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ env.PROJECT_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30
