@@ -1,239 +1,93 @@
 
-name: VAYGO - Compilation APK Android
+name: Build VAYGO APK
 
 on:
   workflow_dispatch:
   push:
     branches:
       - main
-      - master
-
-permissions:
-  contents: read
 
 jobs:
   build:
-    name: Decompresser et compiler VAYGO
     runs-on: ubuntu-latest
-    timeout-minutes: 60
-
-    env:
-      ANDROID_HOME: /usr/local/lib/android/sdk
-      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
-      CAPACITOR_SERVER_URL: https://vaygo.netlify.app
 
     steps:
-      - name: Recuperer le depot
+      - name: Télécharger le projet
         uses: actions/checkout@v4
 
       - name: Installer Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 20
 
-      - name: Installer Java 21
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
-
-      - name: Installer unzip
-        run: sudo apt-get update && sudo apt-get install -y unzip
-
-      # RECHERCHE AUTOMATIQUE ET EXTRACTION DU ZIP
-      - name: Rechercher et decompresser VAYGO
-        shell: bash
+      - name: Préparer le projet
         run: |
-          set -e
+          ZIP=$(find . -maxdepth 2 -type f -name "*.zip" | head -n 1)
 
-          mkdir -p "$RUNNER_TEMP/vaygo"
+          if [ -n "$ZIP" ]; then
+            echo "Archive trouvée : $ZIP"
+            mkdir -p /tmp/vaygo-extract
+            unzip -q "$ZIP" -d /tmp/vaygo-extract
 
-          echo "Recherche des archives ZIP..."
-
-          FOUND=false
-          COUNT=0
-
-          while IFS= read -r -d '' ZIP; do
-            COUNT=$((COUNT + 1))
-            DEST="$RUNNER_TEMP/vaygo/archive-$COUNT"
-
-            mkdir -p "$DEST"
-
-            echo "Extraction : $ZIP"
-
-            if ! unzip -oq "$ZIP" -d "$DEST"; then
-              echo "Archive illisible, on continue."
-              continue
-            fi
-
-            PROJECT=$(find "$DEST" \
-              -type f -name package.json \
-              -not -path '*/node_modules/*' \
-              -print -quit)
-
-            if [ -n "$PROJECT" ]; then
-              DIR=$(dirname "$PROJECT")
-              echo "PROJECT_DIR=$DIR" >> "$GITHUB_ENV"
-              echo "Projet VAYGO trouve : $DIR"
-              FOUND=true
-              break
-            fi
-
-          done < <(
-            find "$GITHUB_WORKSPACE" \
-              -type f -iname "*.zip" \
-              -not -path '*/node_modules/*' \
-              -print0
-          )
-
-          # Si aucun ZIP n'est trouve, rechercher un projet deja extrait.
-          if [ "$FOUND" != "true" ]; then
-            echo "Recherche d'un projet deja extrait..."
-
-            PROJECT=$(find "$GITHUB_WORKSPACE" \
-              -type f -name package.json \
-              -not -path '*/node_modules/*' \
-              -not -path '*/.git/*' \
-              -print -quit)
+            PROJECT=$(find /tmp/vaygo-extract -name package.json -type f | head -n 1)
 
             if [ -z "$PROJECT" ]; then
-              echo "ERREUR : aucun ZIP ou package.json trouve."
-              echo "Fichiers du depot :"
-              find "$GITHUB_WORKSPACE" -maxdepth 3 -type f | head -100
+              echo "Aucun package.json trouvé dans l'archive"
               exit 1
             fi
 
-            DIR=$(dirname "$PROJECT")
-            echo "PROJECT_DIR=$DIR" >> "$GITHUB_ENV"
-          fi
-
-      # CORRECTION DES DEPENDANCES
-      - name: Corriger les versions Capacitor
-        working-directory: ${{ env.PROJECT_DIR }}
-        shell: bash
-        run: |
-          node <<'NODE'
-          const fs = require("fs");
-
-          const p = JSON.parse(
-            fs.readFileSync("package.json", "utf8")
-          );
-
-          for (const section of ["dependencies", "devDependencies"]) {
-            if (p[section]) {
-              for (const key of Object.keys(p[section])) {
-                if (key.startsWith("@capacitor/")) {
-                  delete p[section][key];
-                }
-              }
-            }
-          }
-
-          fs.writeFileSync(
-            "package.json",
-            JSON.stringify(p, null, 2) + "\n"
-          );
-          NODE
-
-          npm install --legacy-peer-deps --no-audit --no-fund
-
-          npm install --legacy-peer-deps --save-exact --no-audit --no-fund \
-            @capacitor/core@7 \
-            @capacitor/android@7 \
-            @capacitor/cli@7 \
-            @capacitor/geolocation@^7 \
-            @capacitor/push-notifications@^7 \
-            @capacitor/assets@3
-
-      # VERIFICATION DU PROJET
-      - name: Verifier les fichiers VAYGO
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: |
-          echo "Verification du projet..."
-
-          test -f package.json
-          test -f capacitor.config.ts
-          test -f out/index.html
-          test -f assets/icon-only.png
-          test -f assets/splash.png
-
-          echo "Tous les fichiers requis sont presents."
-
-      # ANDROID SDK
-      - name: Accepter les licences Android
-        shell: bash
-        run: |
-          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" \
-            -name sdkmanager -type f | head -n 1)
-
-          test -n "$SDKMANAGER"
-
-          set +o pipefail
-          yes | "$SDKMANAGER" --licenses || true
-
-      - name: Installer les composants Android
-        shell: bash
-        run: |
-          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" \
-            -name sdkmanager -type f | head -n 1)
-
-          "$SDKMANAGER" \
-            "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.0"
-
-      # CONFIGURATION CAPACITOR
-      - name: Verifier Capacitor
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: npx cap --version
-
-      - name: Creer le projet Android
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: |
-          if [ ! -d android ]; then
-            npx cap add android
+            ROOT=$(dirname "$PROJECT")
+            cp -a "$ROOT"/. .
+          elif [ -f package.json ]; then
+            echo "Projet déjà présent"
           else
-            echo "Dossier Android deja present."
-          fi
-
-      - name: Generer les icones VAYGO
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: |
-          npx capacitor-assets generate --android
-
-      - name: Synchroniser le site VAYGO
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: |
-          npx cap sync android
-
-      # COMPILATION
-      - name: Configurer Gradle
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Compiler APK Android
-        working-directory: ${{ env.PROJECT_DIR }}/android
-        run: |
-          chmod +x gradlew
-          ./gradlew --no-daemon assembleDebug
-
-      # VERIFICATION ET EXPORT
-      - name: Verifier APK
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: |
-          APK="android/app/build/outputs/apk/debug/app-debug.apk"
-
-          if [ ! -s "$APK" ]; then
-            echo "APK introuvable."
+            echo "Aucune archive ZIP ni package.json trouvé"
             exit 1
           fi
 
-          echo "APK VAYGO generee avec succes."
-          ls -lh "$APK"
+      - name: Installer les dépendances
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Configurer le site VAYGO
+        run: |
+          node -e '
+          const fs = require("fs");
+          const p = JSON.parse(fs.readFileSync("capacitor.config.json"));
+          p.appId = "com.vaygo.app";
+          p.appName = "VAYGO";
+          p.server = {
+            url: "https://vaygo241.netlify.app",
+            cleartext: false
+          };
+          fs.writeFileSync("capacitor.config.json", JSON.stringify(p, null, 2));
+          '
+
+      - name: Générer les icônes Android
+        run: |
+          if [ ! -f assets/icon-only.png ]; then
+            echo "Icône source assets/icon-only.png introuvable"
+            exit 1
+          fi
+
+          npx capacitor-assets generate --android
+
+      - name: Synchroniser Android
+        run: |
+          npx cap sync android
+
+      - name: Construire APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
 
       - name: Publier APK VAYGO
         uses: actions/upload-artifact@v4
         with:
           name: VAYGO-Android-APK
-          path: ${{ env.PROJECT_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 30
+          path: android/app/build/outputs/apk/debug/app-debug.apk
