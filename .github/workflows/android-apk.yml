@@ -1,5 +1,5 @@
 
-name: Compiler VAYGO APK
+name: Compiler VAYGO APK Android
 
 on:
   workflow_dispatch:
@@ -18,10 +18,11 @@ jobs:
     timeout-minutes: 60
 
     env:
-      CAPACITOR_SERVER_URL: https://vaygo.netlify.app
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
 
     steps:
-      - name: Recuperer le depot
+      - name: Recuperer le depot GitHub
         uses: actions/checkout@v4
 
       - name: Installer Node.js
@@ -29,26 +30,31 @@ jobs:
         with:
           node-version: 22
 
-      - name: Installer Java
+      - name: Installer Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "21"
 
+      - name: Installer unzip
+        run: sudo apt-get update && sudo apt-get install -y unzip
+
       - name: Decompresser automatiquement VAYGO
         shell: bash
         run: |
-          ZIP=$(find . -type f \
-            -name "VAYGO-achats-tous-comptes.zip" \
+          ZIP=$(find . -maxdepth 3 -type f \
+            -name "VAYGO-Android-GitHub-YML-adapte.zip" \
             -print -quit)
 
           if [ -z "$ZIP" ]; then
-            echo "ERREUR: archive VAYGO introuvable"
+            echo "Archive VAYGO introuvable"
+            echo "Archives disponibles :"
+            find . -name "*.zip"
             exit 1
           fi
 
           mkdir -p "$RUNNER_TEMP/vaygo"
-          unzip -q "$ZIP" -d "$RUNNER_TEMP/vaygo"
+          unzip -oq "$ZIP" -d "$RUNNER_TEMP/vaygo"
 
           PROJECT=$(find "$RUNNER_TEMP/vaygo" \
             -name package.json \
@@ -56,110 +62,65 @@ jobs:
             -print -quit)
 
           if [ -z "$PROJECT" ]; then
-            echo "ERREUR: projet VAYGO introuvable"
+            echo "package.json introuvable"
             exit 1
           fi
 
           DIR=$(dirname "$PROJECT")
           echo "PROJECT_DIR=$DIR" >> "$GITHUB_ENV"
-          echo "Projet detecte: $DIR"
 
-      - name: Installer les composants Android
+          echo "Projet VAYGO trouve : $DIR"
+
+      - name: Accepter les licences Android
         shell: bash
         run: |
-          echo "ANDROID_HOME=$ANDROID_HOME"
           SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" \
             -name sdkmanager -type f | head -n 1)
 
           test -n "$SDKMANAGER"
 
+          set +o pipefail
           yes | "$SDKMANAGER" --licenses || true
 
-          "$SDKMANAGER" --install \
+      - name: Installer Android SDK
+        run: |
+          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" \
+            -name sdkmanager -type f | head -n 1)
+
+          "$SDKMANAGER" \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
 
       - name: Installer les dependances VAYGO
         working-directory: ${{ env.PROJECT_DIR }}
-        run: |
-          npm install --no-audit --no-fund
+        run: npm install --no-audit --no-fund
 
-          npm install --no-save --no-audit --no-fund \
-            @capacitor/core@7 \
-            @capacitor/cli@7 \
-            @capacitor/android@7 \
-            @capacitor/assets@3
-
-      - name: Generer les ressources du logo VAYGO
-        working-directory: ${{ env.PROJECT_DIR }}
-        shell: bash
-        run: |
-          mkdir -p assets
-
-          cat > assets/icon.svg <<'SVG'
-          <svg xmlns="http://www.w3.org/2000/svg"
-               width="1024" height="1024" viewBox="0 0 1024 1024">
-            <rect width="1024" height="1024" rx="220" fill="#0b5d3b"/>
-            <g transform="translate(130 190)">
-              <path d="M80 100 L240 600 L400 100"
-                    fill="none" stroke="#ffffff"
-                    stroke-width="105" stroke-linecap="round"
-                    stroke-linejoin="round"/>
-              <rect x="475" y="270" width="300" height="220"
-                    rx="110" fill="#ff6b4a"/>
-              <path d="M535 330 H575 L600 430 H720"
-                    fill="none" stroke="#ffffff"
-                    stroke-width="25" stroke-linecap="round"/>
-              <path d="M580 350 H735 L715 410 H595 Z"
-                    fill="none" stroke="#ffffff"
-                    stroke-width="20" stroke-linejoin="round"/>
-              <circle cx="620" cy="460" r="20" fill="#ffffff"/>
-              <circle cx="700" cy="460" r="20" fill="#ffffff"/>
-            </g>
-          </svg>
-          SVG
-
-          python3 -m pip install --quiet cairosvg pillow
-
-          python3 - <<'PY'
-          import cairosvg
-          from PIL import Image
-
-          cairosvg.svg2png(
-              url="assets/icon.svg",
-              write_to="assets/icon-only.png",
-              output_width=1024,
-              output_height=1024
-          )
-
-          Image.new(
-              "RGB", (2732, 2732), "#0b5d3b"
-          ).save("assets/splash.png")
-          PY
-
-      - name: Preparer Capacitor
+      - name: Verifier les ressources
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          mkdir -p out
-          echo '<!doctype html><html><head><meta charset="utf-8"></head><body>VAYGO</body></html>' > out/index.html
+          test -f package.json
+          test -f capacitor.config.ts
+          test -f assets/icon-only.png
+          test -f assets/splash.png
+          test -f out/index.html
 
-      - name: Ajouter Android
+      - name: Creer le projet Android
         working-directory: ${{ env.PROJECT_DIR }}
         run: npx cap add android
 
-      - name: Generer les icones Android
+      - name: Generer les icones VAYGO
         working-directory: ${{ env.PROJECT_DIR }}
         run: npx capacitor-assets generate --android
 
-      - name: Synchroniser VAYGO
+      - name: Synchroniser Capacitor
         working-directory: ${{ env.PROJECT_DIR }}
         run: npx cap sync android
 
       - name: Configurer Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Compiler APK
+      - name: Compiler APK Android
         working-directory: ${{ env.PROJECT_DIR }}/android
         run: |
           chmod +x gradlew
@@ -171,7 +132,7 @@ jobs:
           test -s android/app/build/outputs/apk/debug/app-debug.apk
           ls -lh android/app/build/outputs/apk/debug/app-debug.apk
 
-      - name: Publier APK
+      - name: Publier APK VAYGO
         uses: actions/upload-artifact@v4
         with:
           name: VAYGO-Android-APK
