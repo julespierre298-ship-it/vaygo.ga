@@ -1,5 +1,5 @@
 
-name: Build VAYGO APK
+name: Compiler VAYGO en APK Android
 
 on:
   workflow_dispatch:
@@ -7,12 +7,15 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Télécharger le projet
+      - name: Recuperer le depot
         uses: actions/checkout@v4
 
       - name: Installer Node.js
@@ -20,74 +23,188 @@ jobs:
         with:
           node-version: 20
 
-      - name: Préparer le projet
+      - name: Installer Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Rechercher et extraire VAYGO
+        shell: bash
         run: |
-          ZIP=$(find . -maxdepth 2 -type f -name "*.zip" | head -n 1)
+          set -e
+
+          ZIP=$(find "$GITHUB_WORKSPACE" \
+            -type f -name "VAYGO-app-a-jour.zip" \
+            -print -quit)
+
+          TEMP="$RUNNER_TEMP/vaygo-project"
+          mkdir -p "$TEMP"
 
           if [ -n "$ZIP" ]; then
-            echo "Archive trouvée : $ZIP"
-            mkdir -p /tmp/vaygo-extract
-            unzip -q "$ZIP" -d /tmp/vaygo-extract
-
-            PROJECT=$(find /tmp/vaygo-extract -name package.json -type f | head -n 1)
-
-            if [ -z "$PROJECT" ]; then
-              echo "Aucun package.json trouvé dans l'archive"
-              exit 1
-            fi
-
-            ROOT=$(dirname "$PROJECT")
-            cp -a "$ROOT"/. .
-          elif [ -f package.json ]; then
-            echo "Projet déjà présent"
+            echo "Archive trouvee : $ZIP"
+            unzip -q "$ZIP" -d "$TEMP"
           else
-            echo "Aucune archive ZIP ni package.json trouvé"
+            echo "Archive exacte absente, recherche d'un autre ZIP..."
+            ZIP=$(find "$GITHUB_WORKSPACE" \
+              -maxdepth 3 -type f -iname "*.zip" \
+              -print -quit)
+
+            if [ -n "$ZIP" ]; then
+              unzip -q "$ZIP" -d "$TEMP"
+            fi
+          fi
+
+          PROJECT=$(find "$TEMP" \
+            -type f -name package.json \
+            -not -path "*/node_modules/*" \
+            -print -quit)
+
+          if [ -z "$PROJECT" ]; then
+            PROJECT=$(find "$GITHUB_WORKSPACE" \
+              -type f -name package.json \
+              -not -path "*/node_modules/*" \
+              -not -path "*/.git/*" \
+              -print -quit)
+          fi
+
+          if [ -z "$PROJECT" ]; then
+            echo "ERREUR : package.json introuvable."
             exit 1
           fi
 
-      - name: Installer les dépendances
+          ROOT=$(dirname "$PROJECT")
+          echo "Projet trouve : $ROOT"
+          echo "PROJECT_DIR=$ROOT" >> "$GITHUB_ENV"
+
+      - name: Corriger les dependances
+        shell: bash
         run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-          else
-            npm install
+          set -e
+          cd "$PROJECT_DIR"
+
+          node <<'NODE'
+          const fs = require('fs');
+          const p = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+
+          for (const group of ['dependencies', 'devDependencies']) {
+            if (p[group]?.['@capacitor/geolocation']) {
+              p[group]['@capacitor/geolocation'] = '^7.1.0';
+            }
+          }
+
+          fs.writeFileSync('package.json', JSON.stringify(p, null, 2));
+          NODE
+
+          npm install --legacy-peer-deps --no-audit --no-fund
+
+      - name: Verifier les fichiers VAYGO
+        shell: bash
+        run: |
+          set -e
+          cd "$PROJECT_DIR"
+
+          if [ ! -f assets/icon-only.png ]; then
+            echo "ERREUR : assets/icon-only.png introuvable."
+            echo "Impossible de garantir l'icone configuree."
+            exit 1
           fi
 
-      - name: Configurer le site VAYGO
+          echo "Icone VAYGO trouvee."
+
+      - name: Installer les outils Capacitor
+        shell: bash
         run: |
-          node -e '
-          const fs = require("fs");
-          const p = JSON.parse(fs.readFileSync("capacitor.config.json"));
-          p.appId = "com.vaygo.app";
-          p.appName = "VAYGO";
-          p.server = {
-            url: "https://vaygo241.netlify.app",
+          set -e
+          cd "$PROJECT_DIR"
+
+          npm install --save-exact \
+            @capacitor/core@^7 \
+            @capacitor/android@^7 \
+            @capacitor/cli@^7 \
+            --legacy-peer-deps --no-audit --no-fund
+
+          npm install --save-dev @capacitor/assets@^3 \
+            --legacy-peer-deps --no-audit --no-fund
+
+      - name: Configurer VAYGO
+        shell: bash
+        run: |
+          set -e
+          cd "$PROJECT_DIR"
+
+          node <<'NODE'
+          const fs = require('fs');
+
+          let config = {};
+
+          if (fs.existsSync('capacitor.config.json')) {
+            config = JSON.parse(
+              fs.readFileSync('capacitor.config.json', 'utf8')
+            );
+          }
+
+          config.appId = 'com.vaygo.app';
+          config.appName = 'VAYGO';
+          config.webDir = 'www';
+
+          config.server = {
+            ...(config.server || {}),
+            url: 'https://vaygo241.netlify.app',
             cleartext: false
           };
-          fs.writeFileSync("capacitor.config.json", JSON.stringify(p, null, 2));
-          '
 
-      - name: Générer les icônes Android
+          fs.writeFileSync(
+            'capacitor.config.json',
+            JSON.stringify(config, null, 2)
+          );
+
+          for (const file of [
+            'capacitor.config.ts',
+            'capacitor.config.js',
+            'capacitor.config.mjs'
+          ]) {
+            if (fs.existsSync(file)) fs.unlinkSync(file);
+          }
+
+          console.log('Site VAYGO configure.');
+          NODE
+
+      - name: Generer les icones Android
+        shell: bash
         run: |
-          if [ ! -f assets/icon-only.png ]; then
-            echo "Icône source assets/icon-only.png introuvable"
-            exit 1
-          fi
-
+          set -e
+          cd "$PROJECT_DIR"
           npx capacitor-assets generate --android
 
-      - name: Synchroniser Android
+      - name: Creer et synchroniser Android
+        shell: bash
         run: |
+          set -e
+          cd "$PROJECT_DIR"
+
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
+
+          mkdir -p android/app/src/main/assets/public
+          mkdir -p android/app/src/main/res
+
           npx cap sync android
 
-      - name: Construire APK
+      - name: Construire APK VAYGO
+        shell: bash
         run: |
-          cd android
-          chmod +x gradlew
-          ./gradlew assembleDebug
+          set -e
+          cd "$PROJECT_DIR/android"
 
-      - name: Publier APK VAYGO
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Recuperer APK
         uses: actions/upload-artifact@v4
         with:
-          name: VAYGO-Android-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: VAYGO-APK-Android
+          path: ${{ env.PROJECT_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
