@@ -1,5 +1,5 @@
 
-name: Compiler VAYGO APK
+name: Generer APK VAYGO
 
 on:
   workflow_dispatch:
@@ -13,9 +13,13 @@ permissions:
 
 jobs:
   build:
-    name: Generer APK VAYGO
+    name: Compiler VAYGO APK
     runs-on: ubuntu-latest
     timeout-minutes: 45
+
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
 
     steps:
       - name: Recuperer le code
@@ -26,24 +30,27 @@ jobs:
         with:
           node-version: 22
 
-      - name: Installer Java
+      - name: Installer Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "21"
 
-      - name: Installer Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          accept-android-sdk-licenses: true
-
-      - name: Accepter toutes les licences Android
-        run: yes | sdkmanager --licenses
+      - name: Installer les composants Android
+        shell: bash
+        run: |
+          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager introuvable"
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --licenses
+          "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Installer les dependances
         run: npm install --no-audit --no-fund
 
-      - name: Verifier les fichiers
+      - name: Verifier les fichiers VAYGO
         run: |
           test -f package.json
           test -f capacitor.config.ts
