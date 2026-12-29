@@ -1,5 +1,5 @@
 
-name: Generer APK Android VAYGO
+name: Compiler VAYGO APK
 
 on:
   workflow_dispatch:
@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   build:
-    name: Compiler VAYGO APK
+    name: Generer APK VAYGO
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -26,7 +26,7 @@ jobs:
         with:
           node-version: 22
 
-      - name: Installer Java 21
+      - name: Installer Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -34,11 +34,16 @@ jobs:
 
       - name: Installer Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: true
+
+      - name: Accepter toutes les licences Android
+        run: yes | sdkmanager --licenses
 
       - name: Installer les dependances
         run: npm install --no-audit --no-fund
 
-      - name: Verifier les ressources VAYGO
+      - name: Verifier les fichiers
         run: |
           test -f package.json
           test -f capacitor.config.ts
@@ -46,19 +51,22 @@ jobs:
           test -f assets/splash.png
           test -f out/index.html
 
+      - name: Verifier Capacitor
+        run: npx cap --version
+
       - name: Ajouter Android
         run: npx cap add android
 
-      - name: Generer les icones Android
+      - name: Generer les icones VAYGO
         run: npx capacitor-assets generate --android
 
-      - name: Synchroniser Capacitor
+      - name: Synchroniser Android
         run: npx cap sync android
 
       - name: Configurer Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Compiler APK Android
+      - name: Compiler APK
         working-directory: android
         run: |
           chmod +x gradlew
