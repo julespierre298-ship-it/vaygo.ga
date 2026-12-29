@@ -36,114 +36,109 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Installer unzip
-        run: sudo apt-get update && sudo apt-get install -y unzip
-
-      - name: Rechercher et decompresser VAYGO
+      - name: Decompresser le projet VAYGO
         shell: bash
         run: |
           set -e
-
           mkdir -p "$RUNNER_TEMP/vaygo"
 
-          ZIP=$(find "$GITHUB_WORKSPACE" \
-            -type f -iname "*.zip" \
-            -not -path '*/node_modules/*' \
+          ZIP=$(find . -type f \
+            -name "VAYGO-Android-GitHub-YML-adapte.zip" \
             -print -quit)
 
-          if [ -n "$ZIP" ]; then
-            echo "Archive trouvee: $ZIP"
-            unzip -oq "$ZIP" -d "$RUNNER_TEMP/vaygo"
-          else
-            echo "Aucun ZIP trouve. Recherche du projet deja extrait."
-
-            PROJECT=$(find "$GITHUB_WORKSPACE" \
-              -type f -name package.json \
-              -not -path '*/node_modules/*' \
-              -not -path '*/.git/*' \
-              -print -quit)
-
-            if [ -z "$PROJECT" ]; then
-              echo "ERREUR: aucun projet trouve."
-              exit 1
-            fi
-
-            cp -a "$(dirname "$PROJECT")/." \
-              "$RUNNER_TEMP/vaygo/"
+          if [ -z "$ZIP" ]; then
+            echo "Archive introuvable"
+            exit 1
           fi
 
+          unzip -oq "$ZIP" -d "$RUNNER_TEMP/vaygo"
+
           PROJECT=$(find "$RUNNER_TEMP/vaygo" \
-            -type f -name package.json \
+            -name package.json \
             -not -path '*/node_modules/*' \
             -print -quit)
 
           if [ -z "$PROJECT" ]; then
-            echo "ERREUR: package.json introuvable."
-            find "$RUNNER_TEMP/vaygo" -maxdepth 4 -type f | head -100
+            echo "package.json introuvable"
             exit 1
           fi
 
           DIR=$(dirname "$PROJECT")
           echo "PROJECT_DIR=$DIR" >> "$GITHUB_ENV"
+          echo "Projet detecte : $DIR"
 
-          echo "Projet detecte: $DIR"
+      - name: Corriger les dependances invalides
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          node <<'NODE'
+          const fs = require('fs');
+          const p = JSON.parse(fs.readFileSync('package.json', 'utf8'));
 
-      - name: Installer les licences Android
+          for (const section of ['dependencies', 'devDependencies']) {
+            if (p[section]) {
+              delete p[section]['@capacitor/geolocation'];
+            }
+          }
+
+          fs.writeFileSync('package.json',
+            JSON.stringify(p, null, 2) + '\n');
+          NODE
+
+      - name: Installer les dependances VAYGO
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          npm install --no-audit --no-fund
+
+      - name: Installer Capacitor compatible
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          npm install --save-exact --no-audit --no-fund \
+            @capacitor/core@7 \
+            @capacitor/android@7 \
+            @capacitor/cli@7
+
+      - name: Installer Android SDK
         shell: bash
         run: |
           SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" \
             -name sdkmanager -type f | head -n 1)
 
-          if [ -z "$SDKMANAGER" ]; then
-            echo "sdkmanager introuvable"
-            exit 1
-          fi
+          test -n "$SDKMANAGER"
 
           set +o pipefail
           yes | "$SDKMANAGER" --licenses || true
-
-      - name: Installer Android SDK
-        run: |
-          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" \
-            -name sdkmanager -type f | head -n 1)
 
           "$SDKMANAGER" \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
 
-      - name: Installer les dependances
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: npm install --no-audit --no-fund
-
-      - name: Examiner le projet
+      - name: Configurer Capacitor
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          echo "Fichiers du projet:"
-          ls -la
-          cat package.json
+          mkdir -p out
 
-      - name: Verifier Capacitor
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: |
-          npx cap --version
+          echo '<!doctype html><html><body>VAYGO</body></html>' > out/index.html
 
-      - name: Verifier les ressources
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: |
-          find . -maxdepth 4 \
-            \( -iname "*.png" -o -iname "*.svg" -o -iname "*.jpg" \) \
-            -not -path '*/node_modules/*'
+          cat > capacitor.config.json <<'JSON'
+          {
+            "appId": "com.vaygo.app",
+            "appName": "VAYGO",
+            "webDir": "out",
+            "server": {
+              "url": "https://vaygo.netlify.app",
+              "cleartext": false
+            }
+          }
+          JSON
 
-      - name: Creer le projet Android
+      - name: Creer Android
         working-directory: ${{ env.PROJECT_DIR }}
-        run: |
-          npx cap add android
+        run: npx cap add android
 
-      - name: Synchroniser Capacitor
+      - name: Synchroniser Android
         working-directory: ${{ env.PROJECT_DIR }}
-        run: |
-          npx cap sync android
+        run: npx cap sync android
 
       - name: Configurer Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -157,9 +152,8 @@ jobs:
       - name: Verifier APK
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          APK="android/app/build/outputs/apk/debug/app-debug.apk"
-          test -s "$APK"
-          ls -lh "$APK"
+          test -s android/app/build/outputs/apk/debug/app-debug.apk
+          ls -lh android/app/build/outputs/apk/debug/app-debug.apk
 
       - name: Publier APK VAYGO
         uses: actions/upload-artifact@v4
